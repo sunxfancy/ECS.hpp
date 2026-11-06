@@ -848,6 +848,16 @@ namespace ecs
     template <typename... Args>
     uint32_t emplace(Args &&...args)
     {
+      // Reserve retirement metadata before construction. Every constructed slot
+      // can then be reclaimed without allocating, including exception rollback.
+      const size_t required = container_.size() + (freelist_.empty() ? 1u : 0u);
+      if (freelist_.capacity() < required)
+      {
+        const size_t growth = freelist_.capacity() <= freelist_.max_size() / 2
+                                  ? freelist_.capacity() * 2
+                                  : freelist_.max_size();
+        freelist_.reserve(std::max(required, growth));
+      }
       ++this->manager->entity_revision_;
       if (!freelist_.empty())
       {
@@ -1123,6 +1133,12 @@ namespace ecs
    * @remarks T only has to be constructible from @p args and destructible. A
    *          record is never copied, and is only default constructed when the
    *          caller passes no arguments.
+   * @throws Propagates construction/allocation/component-admission failures.
+   *         A component admission failure leaves no visible entity and retires
+   *         the provisional handle; already admitted component values are reset.
+   * @reentrancy Record constructors and component admission/reset operations
+   *             must not structurally reenter the same registry. Destruction
+   *             and reset of component values must not throw.
    */
   template <typename T, typename... Args>
   T *CreateEntity(Table &table, bool force_main, Args &&...args)
@@ -1149,10 +1165,23 @@ namespace ecs
     if (inst.generation == 0)
       inst.generation = 1;
 
-    for (auto &[key, component] : cm.components)
+    try
     {
-      (void)key;
-      component->ensure_space(id + 1);
+      for (auto &[key, component] : cm.components)
+      {
+        (void)key;
+        component->ensure_space(id + 1);
+      }
+    }
+    catch (...)
+    {
+      // The record has not escaped CreateEntity. Roll back admitted component
+      // slots and retire its handle before propagating the original failure.
+      // RegistryComponentBuffer reserved this reclaim before construction.
+      inst.flags |= kEntityDead;
+      ++inst.generation;
+      cm.reclaim(id);
+      throw;
     }
 
     return &inst;

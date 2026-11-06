@@ -201,6 +201,50 @@ void reuse() {
     }
     require(Resource::alive == 0, "failed-slot Table destruction corrupted resource lifetime");
 }
+class FailingAdmission final : public ecs::IComponentSlotBuffer {
+public:
+    bool fail = true;
+    std::vector<std::unique_ptr<int>> owned;
+    uint32_t size() const override { return static_cast<uint32_t>(owned.size()); }
+    const std::type_info& getType() const override { return typeid(FailingAdmission); }
+    void ensure_space(uint32_t count) override {
+        owned.resize(count);
+        owned[count-1] = std::make_unique<int>(42);
+        if (fail) throw std::bad_alloc();
+    }
+    void transfer_slot(uint32_t,uint32_t,ecs::IComponentSlotBuffer*) override {}
+    ecs::IComponentSlotBuffer* ensure_equivalent(ecs::IComponentManager*) override { return nullptr; }
+    void reset_slot(uint32_t id) override {
+        if (id < owned.size()) owned[id].reset();
+    }
+};
+void creationFailure() {
+    for (const bool deferred : {false,true}) {
+        ecs::Table table;
+        auto* existing=Root::create(table);
+        const auto existingHandle=ecs::handle_of(existing);
+        require(count<Root>(table)==1,"initial entity missing");
+        auto& manager=table.getOrCreateManager<Root>();
+        auto* failing=new FailingAdmission;
+        manager.components.emplace(std::type_index(typeid(FailingAdmission)),failing);
+        if (deferred) table.begin_defer();
+        bool rejected=false;
+        try { Root::create(table); } catch (const std::bad_alloc&) { rejected=true; }
+        require(rejected,"component admission did not reject creation");
+        require(count<Root>(table)==1,"failed creation left a visible record");
+        require(failing->owned.size()==2 && !failing->owned[1],"failed creation retained provisional component resources");
+        if (deferred) table.end_defer();
+        table.commit();
+        require(count<Root>(table)==1,"commit published a failed record");
+        require(ecs::try_get(existingHandle)==existing,"rollback invalidated an unrelated entity");
+        failing->fail=false;
+        auto* retry=Root::create(table);
+        require(retry->id==1 && retry->generation>1,"failed slot was not recycled with a retired generation");
+        require(count<Root>(table)==2,"retry did not publish exactly one entity");
+        ecs::DestroyEntity(retry);
+        require(!failing->owned[1],"ordinary destruction retained admitted component resources");
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -209,7 +253,8 @@ int main(int argc, char** argv) {
         if (selected == "scope" || selected == "all") scope();
         if (selected == "alignment" || selected == "all") alignment();
         if (selected == "reuse" || selected == "all") reuse();
-        require(selected == "scope" || selected == "alignment" || selected == "reuse" || selected == "all",
+        if (selected == "creation_failure" || selected == "all") creationFailure();
+        require(selected == "scope" || selected == "alignment" || selected == "reuse" || selected == "creation_failure" || selected == "all",
                 "unknown regression case");
         std::cout << selected << ": passed\n";
         return 0;
