@@ -1,6 +1,7 @@
 #include <ECS.hpp>
 
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -245,6 +246,49 @@ void creationFailure() {
         require(!failing->owned[1],"ordinary destruction retained admitted component resources");
     }
 }
+struct ComponentResource {
+    inline static int alive = 0;
+    inline static int destroyed = 0;
+    std::unique_ptr<int> payload;
+    explicit ComponentResource(int value) : payload(std::make_unique<int>(value)) {
+        if (value < 0) throw std::runtime_error("injected component constructor failure");
+        ++alive;
+    }
+    ComponentResource(ComponentResource&& other) noexcept : payload(std::move(other.payload)) { ++alive; }
+    ~ComponentResource() { --alive; ++destroyed; }
+};
+void componentTeardown() {
+    require(ComponentResource::alive == 0, "resource leaked from another case");
+    ComponentResource::destroyed = 0;
+    {
+        ecs::Table table;
+        auto* first = Root::create(table);
+        auto* gap = Root::create(table);
+        auto* last = Root::create(table);
+        ecs::ComponentRef<ComponentResource>(first).emplace(1);
+        bool threw = false;
+        try { ecs::ComponentRef<ComponentResource>(gap).emplace(-1); }
+        catch (const std::runtime_error&) { threw = true; }
+        require(threw, "component constructor did not throw");
+        ecs::ComponentRef<ComponentResource>(last).emplace(3);
+        ecs::DestroyEntity(first);
+        require(ComponentResource::alive == 1 && ComponentResource::destroyed == 1,
+                "explicit destruction did not destroy exactly its live component");
+    }
+    require(ComponentResource::alive == 0 && ComponentResource::destroyed == 2,
+            "Table teardown must destroy remaining attached values exactly once, skipping failed/dead slots");
+    {
+        ecs::Table source, target;
+        auto* from = Root::create(source);
+        auto* to = Root::create(target);
+        auto* sourceBuffer = from->getComponentManager().getOrCreateComponentBuffer<ComponentResource>();
+        auto* targetBuffer = to->getComponentManager().getOrCreateComponentBuffer<ComponentResource>();
+        sourceBuffer->emplace(from->id, 7);
+        targetBuffer->transfer_slot(from->id, to->id, sourceBuffer);
+        require(!sourceBuffer->has(from->id) && targetBuffer->has(to->id), "transfer did not move presence");
+    }
+    require(ComponentResource::alive == 0, "transferred attached component survived both Table owners");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -254,7 +298,8 @@ int main(int argc, char** argv) {
         if (selected == "alignment" || selected == "all") alignment();
         if (selected == "reuse" || selected == "all") reuse();
         if (selected == "creation_failure" || selected == "all") creationFailure();
-        require(selected == "scope" || selected == "alignment" || selected == "reuse" || selected == "creation_failure" || selected == "all",
+        if (selected == "component_teardown" || selected == "all") componentTeardown();
+        require(selected == "scope" || selected == "alignment" || selected == "reuse" || selected == "creation_failure" || selected == "component_teardown" || selected == "all",
                 "unknown regression case");
         std::cout << selected << ": passed\n";
         return 0;

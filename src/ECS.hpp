@@ -546,6 +546,24 @@ namespace ecs
   public:
     std::deque<SlotStorage<T>> container;
 
+    /**
+     * @brief Destroy every still-live attached value before releasing raw slot storage.
+     * @remarks Failed, transferred and explicitly reset slots are absent and skipped.
+     * Destructors must not structurally reenter the Table being torn down.
+     */
+    ~CommonComponentBuffer() override
+    {
+      for (size_t index = 0; index < container.size(); ++index)
+      {
+        const auto id = static_cast<uint32_t>(index);
+        if (has(id))
+        {
+          unmark(id);
+          std::destroy_at(ptr(id));
+        }
+      }
+    }
+
     /** @brief Whether slot @p id currently holds a live value. */
     bool has(uint32_t id) const
     {
