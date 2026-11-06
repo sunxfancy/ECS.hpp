@@ -61,3 +61,10 @@ target_link_libraries(ecs_shared_current_test PRIVATE ecs_current_consumer Threa
 set_target_properties(ecs_current_owner ecs_current_consumer ecs_shared_current_test
     PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_test(NAME ecs_shared_current COMMAND $<TARGET_FILE:ecs_shared_current_test>)
+
+# Presence bookkeeping must allocate before a component becomes live.
+add_executable(ecs_component_allocation_test test/component_allocation.cpp)
+target_include_directories(ecs_component_allocation_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+foreach(_case get emplace transfer)
+    add_test(NAME ecs_component_allocation.${_case} COMMAND ecs_component_allocation_test ${_case})
+endforeach()

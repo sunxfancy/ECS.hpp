@@ -566,6 +566,7 @@ namespace ecs
         container.resize(id + 1);
       if (has(id))
         return false;
+      ensureWord(id);
       ::new (static_cast<void *>(container[id].bytes)) T(std::forward<Args>(args)...);
       mark(id);
       return true;
@@ -593,6 +594,7 @@ namespace ecs
         container.resize(id + 1);
       if (!has(id))
       {
+        ensureWord(id);
         ::new (static_cast<void *>(container[id].bytes)) T();
         mark(id);
       }
@@ -626,6 +628,9 @@ namespace ecs
       auto *fb = dynamic_cast<CommonComponentBuffer<T> *>(from);
       if (to_id >= container.size())
         container.resize(to_id + 1);
+      // Admit presence storage before destroying a destination or moving a source.
+      if (fb->has(from_id))
+        ensureWord(to_id);
       if (has(to_id))
       {
         std::destroy_at(ptr(to_id));
@@ -687,10 +692,9 @@ namespace ecs
       if (word > live_.size())
         live_.resize(word, 0);
     }
-    void mark(uint32_t id)
+    void mark(uint32_t id) noexcept
     {
       ++presence_revision_;
-      ensureWord(id);
       live_[static_cast<size_t>(id) >> 6] |= (1ull << (id & 63u));
     }
     void unmark(uint32_t id)
