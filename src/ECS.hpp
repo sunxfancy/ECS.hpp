@@ -546,6 +546,10 @@ namespace ecs
   public:
     std::deque<SlotStorage<T>> container;
 
+    /** @brief Buffers have one Table owner and cannot be copied or moved. */
+    CommonComponentBuffer(const CommonComponentBuffer &) = delete;
+    CommonComponentBuffer &operator=(const CommonComponentBuffer &) = delete;
+
     /**
      * @brief Destroy every still-live attached value before releasing raw slot storage.
      * @remarks Failed, transferred and explicitly reset slots are absent and skipped.

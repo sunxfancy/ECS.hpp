@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <memory>
+#include <type_traits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -257,6 +258,8 @@ struct ComponentResource {
     ComponentResource(ComponentResource&& other) noexcept : payload(std::move(other.payload)) { ++alive; }
     ~ComponentResource() { --alive; ++destroyed; }
 };
+static_assert(!std::is_copy_constructible_v<ecs::ComponentBuffer<ComponentResource>>);
+static_assert(!std::is_move_constructible_v<ecs::ComponentBuffer<ComponentResource>>);
 void componentTeardown() {
     require(ComponentResource::alive == 0, "resource leaked from another case");
     ComponentResource::destroyed = 0;
