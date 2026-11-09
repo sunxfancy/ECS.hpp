@@ -67,15 +67,47 @@ namespace ecs
     uint32_t generation = 0;
   };
 
+  /**
+   * @brief Non-owning identity and lifetime witness for one Table incarnation.
+   * @remarks Copying never keeps a Table alive. Observe on its owner thread;
+   * this is not synchronization against concurrent destruction. An expired
+   * witness retains identity while witnesses exist, even after address reuse.
+   */
+  class TableLifetime
+  {
+  public:
+    /** @brief Construct an unbound witness. */
+    TableLifetime() = default;
+    /** @brief Whether the owner has not started destruction; constant cost. */
+    [[nodiscard]] bool isAlive() const noexcept { return !state_.expired(); }
+    /** @brief Compare bound owner identities, including expired owners; constant cost. */
+    [[nodiscard]] bool sameOwner(const TableLifetime &other) const noexcept
+    {
+      const std::weak_ptr<const void> empty;
+      const bool bound = state_.owner_before(empty) || empty.owner_before(state_);
+      return bound && !state_.owner_before(other.state_) && !other.state_.owner_before(state_);
+    }
+
+  private:
+    explicit TableLifetime(const std::shared_ptr<const void> &state) noexcept : state_(state) {}
+    std::weak_ptr<const void> state_;
+    friend class Table;
+  };
+
   class Table
   {
   public:
+    /** @brief Create an isolated owner; one lifetime control-block allocation may throw. */
     Table() = default;
+    /** @brief Borrow the owner identity without allocation or ownership transfer. */
+    [[nodiscard]] TableLifetime lifetime() const noexcept { return TableLifetime(lifetime_); }
     Table(const Table &) = delete;
     Table &operator=(const Table &) = delete;
 
     ~Table()
     {
+      // Retire before any entity/component destructor can observe the world.
+      lifetime_.reset();
       for (auto &[key, cm] : managers_)
         delete_manager(cm);
       managers_.clear();
@@ -150,6 +182,8 @@ namespace ecs
     void commit();
 
   private:
+    std::shared_ptr<const void> lifetime_ = std::make_shared<const unsigned char>(0);
+
     struct PendingDestroy
     {
       std::type_index type;

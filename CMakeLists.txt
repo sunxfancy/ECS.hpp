@@ -45,7 +45,7 @@ add_test(NAME ecs_test COMMAND $<TARGET_FILE:ecs_test>)
 # Independent C++17 regression runner; does not depend on zeroerr macro support.
 add_executable(ecs_query_lifetime_test test/query_lifetime.cpp)
 target_include_directories(ecs_query_lifetime_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-foreach(_case scope alignment reuse creation_failure component_teardown)
+foreach(_case scope alignment reuse creation_failure component_teardown table_lifetime)
     add_test(NAME ecs_query_lifetime.${_case} COMMAND ecs_query_lifetime_test ${_case})
 endforeach()
 
@@ -65,6 +65,6 @@ add_test(NAME ecs_shared_current COMMAND $<TARGET_FILE:ecs_shared_current_test>)
 # Presence bookkeeping must allocate before a component becomes live.
 add_executable(ecs_component_allocation_test test/component_allocation.cpp)
 target_include_directories(ecs_component_allocation_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-foreach(_case get emplace transfer)
+foreach(_case get emplace transfer table_lifetime)
     add_test(NAME ecs_component_allocation.${_case} COMMAND ecs_component_allocation_test ${_case})
 endforeach()

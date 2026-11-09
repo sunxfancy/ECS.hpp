@@ -285,3 +285,18 @@ owner. All consumers and that owner must use the same setting; the owner explici
 instantiates the declared map types. Windows shared consumers additionally import
 the EntityHandle vector when `EVENGINE_MODULE_DLL` is set. This changes code
 ownership only; Table, handle lifetime and iteration contracts are unchanged.
+
+## Table lifetime witnesses
+
+`Table::lifetime()` returns a copyable `TableLifetime` weak witness. It does not
+retain the world. `isAlive()` becomes false at the start of Table destruction,
+before entity/component teardown. `sameOwner()` compares bound incarnation
+identities even after expiry; an unbound witness matches nothing. A Table
+constructed at the same address has a different identity. Check the witness
+before accessing a saved Table pointer or resolving an EntityHandle.
+
+All observation and Table access must occur on the Table owner thread; this is
+not a concurrent destruction guard. Table construction performs one control-block
+allocation and can throw `std::bad_alloc`. Obtaining, copying and observing a
+witness do not allocate. EntityHandle itself retains its existing borrowed-world
+contract; a handle alone is not safe after its Table has been destroyed.

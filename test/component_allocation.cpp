@@ -31,6 +31,26 @@ void operator delete(void* value,std::size_t) noexcept { std::free(value); }
 void operator delete[](void* value,std::size_t) noexcept { std::free(value); }
 int main(int argc,char** argv) {
     if (argc != 2) return 1;
+    if (std::strcmp(argv[1], "table_lifetime") == 0) {
+        ecs::TableLifetime witness;
+        bool threw = false;
+        failNext = true;
+        try { ecs::Table rejected; } catch (const std::bad_alloc&) { threw = true; }
+        failNext = false;
+        if (!threw) return 9;
+        {
+            ecs::Table retry;
+            failNext = true;
+            witness = retry.lifetime();
+            auto copy = witness;
+            const bool valid = copy.isAlive() && witness.sameOwner(copy);
+            const bool noAllocation = failNext;
+            failNext = false;
+            if (!valid || !noAllocation) return 10;
+        }
+        if (witness.isAlive()) return 11;
+        return 0;
+    }
     const bool transfer = std::strcmp(argv[1],"transfer") == 0;
     const bool emplace = std::strcmp(argv[1],"emplace") == 0;
     if (!transfer && !emplace && std::strcmp(argv[1],"get") != 0) return 2;

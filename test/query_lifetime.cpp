@@ -292,17 +292,48 @@ void componentTeardown() {
     }
     require(ComponentResource::alive == 0, "transferred attached component survived both Table owners");
 }
+struct TeardownWitness {
+    ecs::TableLifetime owner;
+    bool* retired;
+    TeardownWitness(ecs::TableLifetime value, bool* result) : owner(value), retired(result) {}
+    ~TeardownWitness() { *retired = !owner.isAlive(); }
+};
+void tableLifetime() {
+    ecs::TableLifetime empty, first, copy;
+    require(!empty.isAlive() && !empty.sameOwner(empty), "empty witness has an owner");
+    alignas(ecs::Table) unsigned char storage[sizeof(ecs::Table)];
+    bool retiredDuringComponents = false;
+    auto* table = new (storage) ecs::Table();
+    first = table->lifetime();
+    copy = first;
+    require(first.isAlive() && first.sameOwner(copy), "live owner identity was lost");
+    {
+        ecs::Table other;
+        require(!first.sameOwner(other.lifetime()), "distinct worlds share identity");
+        auto* actor = Root::create(*table);
+        ecs::ComponentRef<TeardownWitness>(actor).emplace(first, &retiredDuringComponents);
+    }
+    table->~Table();
+    require(retiredDuringComponents, "world remained live during component teardown");
+    require(!first.isAlive() && first.sameOwner(copy), "expired identity was lost");
+    table = new (storage) ecs::Table();
+    auto replacement = table->lifetime();
+    require(replacement.isAlive() && !replacement.sameOwner(first), "address reuse revived old identity");
+    table->~Table();
+    require(!replacement.isAlive(), "witness retained its world");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         const std::string selected = argc > 1 ? argv[1] : "all";
+        if (selected == "table_lifetime" || selected == "all") tableLifetime();
         if (selected == "scope" || selected == "all") scope();
         if (selected == "alignment" || selected == "all") alignment();
         if (selected == "reuse" || selected == "all") reuse();
         if (selected == "creation_failure" || selected == "all") creationFailure();
         if (selected == "component_teardown" || selected == "all") componentTeardown();
-        require(selected == "scope" || selected == "alignment" || selected == "reuse" || selected == "creation_failure" || selected == "component_teardown" || selected == "all",
+        require(selected == "table_lifetime" || selected == "scope" || selected == "alignment" || selected == "reuse" || selected == "creation_failure" || selected == "component_teardown" || selected == "all",
                 "unknown regression case");
         std::cout << selected << ": passed\n";
         return 0;
