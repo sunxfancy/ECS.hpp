@@ -67,15 +67,47 @@ namespace ecs
     uint32_t generation = 0;
   };
 
+  /**
+   * @brief Non-owning identity and lifetime witness for one Table incarnation.
+   * @remarks Copying never keeps a Table alive. Observe on its owner thread;
+   * this is not synchronization against concurrent destruction. An expired
+   * witness retains identity while witnesses exist, even after address reuse.
+   */
+  class TableLifetime
+  {
+  public:
+    /** @brief Construct an unbound witness. */
+    TableLifetime() = default;
+    /** @brief Whether the owner has not started destruction; constant cost. */
+    [[nodiscard]] bool isAlive() const noexcept { return !state_.expired(); }
+    /** @brief Compare bound owner identities, including expired owners; constant cost. */
+    [[nodiscard]] bool sameOwner(const TableLifetime &other) const noexcept
+    {
+      const std::weak_ptr<const void> empty;
+      const bool bound = state_.owner_before(empty) || empty.owner_before(state_);
+      return bound && !state_.owner_before(other.state_) && !other.state_.owner_before(state_);
+    }
+
+  private:
+    explicit TableLifetime(const std::shared_ptr<const void> &state) noexcept : state_(state) {}
+    std::weak_ptr<const void> state_;
+    friend class Table;
+  };
+
   class Table
   {
   public:
+    /** @brief Create an isolated owner; one lifetime control-block allocation may throw. */
     Table() = default;
+    /** @brief Borrow the owner identity without allocation or ownership transfer. */
+    [[nodiscard]] TableLifetime lifetime() const noexcept { return TableLifetime(lifetime_); }
     Table(const Table &) = delete;
     Table &operator=(const Table &) = delete;
 
     ~Table()
     {
+      // Retire before any entity/component destructor can observe the world.
+      lifetime_.reset();
       for (auto &[key, cm] : managers_)
         delete_manager(cm);
       managers_.clear();
@@ -150,6 +182,8 @@ namespace ecs
     void commit();
 
   private:
+    std::shared_ptr<const void> lifetime_ = std::make_shared<const unsigned char>(0);
+
     struct PendingDestroy
     {
       std::type_index type;
@@ -546,6 +580,28 @@ namespace ecs
   public:
     std::deque<SlotStorage<T>> container;
 
+    /** @brief Buffers have one Table owner and cannot be copied or moved. */
+    CommonComponentBuffer(const CommonComponentBuffer &) = delete;
+    CommonComponentBuffer &operator=(const CommonComponentBuffer &) = delete;
+
+    /**
+     * @brief Destroy every still-live attached value before releasing raw slot storage.
+     * @remarks Failed, transferred and explicitly reset slots are absent and skipped.
+     * Destructors must not structurally reenter the Table being torn down.
+     */
+    ~CommonComponentBuffer() override
+    {
+      for (size_t index = 0; index < container.size(); ++index)
+      {
+        const auto id = static_cast<uint32_t>(index);
+        if (has(id))
+        {
+          unmark(id);
+          std::destroy_at(ptr(id));
+        }
+      }
+    }
+
     /** @brief Whether slot @p id currently holds a live value. */
     bool has(uint32_t id) const
     {
@@ -566,6 +622,7 @@ namespace ecs
         container.resize(id + 1);
       if (has(id))
         return false;
+      ensureWord(id);
       ::new (static_cast<void *>(container[id].bytes)) T(std::forward<Args>(args)...);
       mark(id);
       return true;
@@ -593,6 +650,7 @@ namespace ecs
         container.resize(id + 1);
       if (!has(id))
       {
+        ensureWord(id);
         ::new (static_cast<void *>(container[id].bytes)) T();
         mark(id);
       }
@@ -626,6 +684,9 @@ namespace ecs
       auto *fb = dynamic_cast<CommonComponentBuffer<T> *>(from);
       if (to_id >= container.size())
         container.resize(to_id + 1);
+      // Admit presence storage before destroying a destination or moving a source.
+      if (fb->has(from_id))
+        ensureWord(to_id);
       if (has(to_id))
       {
         std::destroy_at(ptr(to_id));
@@ -687,10 +748,9 @@ namespace ecs
       if (word > live_.size())
         live_.resize(word, 0);
     }
-    void mark(uint32_t id)
+    void mark(uint32_t id) noexcept
     {
       ++presence_revision_;
-      ensureWord(id);
       live_[static_cast<size_t>(id) >> 6] |= (1ull << (id & 63u));
     }
     void unmark(uint32_t id)
@@ -848,6 +908,16 @@ namespace ecs
     template <typename... Args>
     uint32_t emplace(Args &&...args)
     {
+      // Reserve retirement metadata before construction. Every constructed slot
+      // can then be reclaimed without allocating, including exception rollback.
+      const size_t required = container_.size() + (freelist_.empty() ? 1u : 0u);
+      if (freelist_.capacity() < required)
+      {
+        const size_t growth = freelist_.capacity() <= freelist_.max_size() / 2
+                                  ? freelist_.capacity() * 2
+                                  : freelist_.max_size();
+        freelist_.reserve(std::max(required, growth));
+      }
       ++this->manager->entity_revision_;
       if (!freelist_.empty())
       {
@@ -1123,6 +1193,12 @@ namespace ecs
    * @remarks T only has to be constructible from @p args and destructible. A
    *          record is never copied, and is only default constructed when the
    *          caller passes no arguments.
+   * @throws Propagates construction/allocation/component-admission failures.
+   *         A component admission failure leaves no visible entity and retires
+   *         the provisional handle; already admitted component values are reset.
+   * @reentrancy Record constructors and component admission/reset operations
+   *             must not structurally reenter the same registry. Destruction
+   *             and reset of component values must not throw.
    */
   template <typename T, typename... Args>
   T *CreateEntity(Table &table, bool force_main, Args &&...args)
@@ -1149,10 +1225,23 @@ namespace ecs
     if (inst.generation == 0)
       inst.generation = 1;
 
-    for (auto &[key, component] : cm.components)
+    try
     {
-      (void)key;
-      component->ensure_space(id + 1);
+      for (auto &[key, component] : cm.components)
+      {
+        (void)key;
+        component->ensure_space(id + 1);
+      }
+    }
+    catch (...)
+    {
+      // The record has not escaped CreateEntity. Roll back admitted component
+      // slots and retire its handle before propagating the original failure.
+      // RegistryComponentBuffer reserved this reclaim before construction.
+      inst.flags |= kEntityDead;
+      ++inst.generation;
+      cm.reclaim(id);
+      throw;
     }
 
     return &inst;

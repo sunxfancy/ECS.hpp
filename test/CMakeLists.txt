@@ -16,7 +16,7 @@ add_test(NAME ecs_test COMMAND ecs_test)
 # Independent C++17 regression runner; does not depend on zeroerr macro support.
 add_executable(ecs_query_lifetime_test query_lifetime.cpp)
 target_link_libraries(ecs_query_lifetime_test PRIVATE ecs::ecs)
-foreach(_case scope alignment reuse)
+foreach(_case scope alignment reuse creation_failure component_teardown table_lifetime)
     add_test(NAME ecs_query_lifetime.${_case} COMMAND ecs_query_lifetime_test ${_case})
 endforeach()
 
@@ -33,3 +33,9 @@ target_link_libraries(ecs_shared_current_test PRIVATE ecs_current_consumer Threa
 set_target_properties(ecs_current_owner ecs_current_consumer ecs_shared_current_test
     PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_test(NAME ecs_shared_current COMMAND $<TARGET_FILE:ecs_shared_current_test>)
+
+add_executable(ecs_component_allocation_test component_allocation.cpp)
+target_link_libraries(ecs_component_allocation_test PRIVATE ecs::ecs)
+foreach(_case get emplace transfer table_lifetime)
+    add_test(NAME ecs_component_allocation.${_case} COMMAND ecs_component_allocation_test ${_case})
+endforeach()

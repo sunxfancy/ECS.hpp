@@ -1,6 +1,8 @@
 #include <ECS.hpp>
 
 #include <iostream>
+#include <memory>
+#include <type_traits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -201,15 +203,137 @@ void reuse() {
     }
     require(Resource::alive == 0, "failed-slot Table destruction corrupted resource lifetime");
 }
+class FailingAdmission final : public ecs::IComponentSlotBuffer {
+public:
+    bool fail = true;
+    std::vector<std::unique_ptr<int>> owned;
+    uint32_t size() const override { return static_cast<uint32_t>(owned.size()); }
+    const std::type_info& getType() const override { return typeid(FailingAdmission); }
+    void ensure_space(uint32_t count) override {
+        owned.resize(count);
+        owned[count-1] = std::make_unique<int>(42);
+        if (fail) throw std::bad_alloc();
+    }
+    void transfer_slot(uint32_t,uint32_t,ecs::IComponentSlotBuffer*) override {}
+    ecs::IComponentSlotBuffer* ensure_equivalent(ecs::IComponentManager*) override { return nullptr; }
+    void reset_slot(uint32_t id) override {
+        if (id < owned.size()) owned[id].reset();
+    }
+};
+void creationFailure() {
+    for (const bool deferred : {false,true}) {
+        ecs::Table table;
+        auto* existing=Root::create(table);
+        const auto existingHandle=ecs::handle_of(existing);
+        require(count<Root>(table)==1,"initial entity missing");
+        auto& manager=table.getOrCreateManager<Root>();
+        auto* failing=new FailingAdmission;
+        manager.components.emplace(std::type_index(typeid(FailingAdmission)),failing);
+        if (deferred) table.begin_defer();
+        bool rejected=false;
+        try { Root::create(table); } catch (const std::bad_alloc&) { rejected=true; }
+        require(rejected,"component admission did not reject creation");
+        require(count<Root>(table)==1,"failed creation left a visible record");
+        require(failing->owned.size()==2 && !failing->owned[1],"failed creation retained provisional component resources");
+        if (deferred) table.end_defer();
+        table.commit();
+        require(count<Root>(table)==1,"commit published a failed record");
+        require(ecs::try_get(existingHandle)==existing,"rollback invalidated an unrelated entity");
+        failing->fail=false;
+        auto* retry=Root::create(table);
+        require(retry->id==1 && retry->generation>1,"failed slot was not recycled with a retired generation");
+        require(count<Root>(table)==2,"retry did not publish exactly one entity");
+        ecs::DestroyEntity(retry);
+        require(!failing->owned[1],"ordinary destruction retained admitted component resources");
+    }
+}
+struct ComponentResource {
+    inline static int alive = 0;
+    inline static int destroyed = 0;
+    std::unique_ptr<int> payload;
+    explicit ComponentResource(int value) : payload(std::make_unique<int>(value)) {
+        if (value < 0) throw std::runtime_error("injected component constructor failure");
+        ++alive;
+    }
+    ComponentResource(ComponentResource&& other) noexcept : payload(std::move(other.payload)) { ++alive; }
+    ~ComponentResource() { --alive; ++destroyed; }
+};
+static_assert(!std::is_copy_constructible_v<ecs::ComponentBuffer<ComponentResource>>);
+static_assert(!std::is_move_constructible_v<ecs::ComponentBuffer<ComponentResource>>);
+void componentTeardown() {
+    require(ComponentResource::alive == 0, "resource leaked from another case");
+    ComponentResource::destroyed = 0;
+    {
+        ecs::Table table;
+        auto* first = Root::create(table);
+        auto* gap = Root::create(table);
+        auto* last = Root::create(table);
+        ecs::ComponentRef<ComponentResource>(first).emplace(1);
+        bool threw = false;
+        try { ecs::ComponentRef<ComponentResource>(gap).emplace(-1); }
+        catch (const std::runtime_error&) { threw = true; }
+        require(threw, "component constructor did not throw");
+        ecs::ComponentRef<ComponentResource>(last).emplace(3);
+        ecs::DestroyEntity(first);
+        require(ComponentResource::alive == 1 && ComponentResource::destroyed == 1,
+                "explicit destruction did not destroy exactly its live component");
+    }
+    require(ComponentResource::alive == 0 && ComponentResource::destroyed == 2,
+            "Table teardown must destroy remaining attached values exactly once, skipping failed/dead slots");
+    {
+        ecs::Table source, target;
+        auto* from = Root::create(source);
+        auto* to = Root::create(target);
+        auto* sourceBuffer = from->getComponentManager().getOrCreateComponentBuffer<ComponentResource>();
+        auto* targetBuffer = to->getComponentManager().getOrCreateComponentBuffer<ComponentResource>();
+        sourceBuffer->emplace(from->id, 7);
+        targetBuffer->transfer_slot(from->id, to->id, sourceBuffer);
+        require(!sourceBuffer->has(from->id) && targetBuffer->has(to->id), "transfer did not move presence");
+    }
+    require(ComponentResource::alive == 0, "transferred attached component survived both Table owners");
+}
+struct TeardownWitness {
+    ecs::TableLifetime owner;
+    bool* retired;
+    TeardownWitness(ecs::TableLifetime value, bool* result) : owner(value), retired(result) {}
+    ~TeardownWitness() { *retired = !owner.isAlive(); }
+};
+void tableLifetime() {
+    ecs::TableLifetime empty, first, copy;
+    require(!empty.isAlive() && !empty.sameOwner(empty), "empty witness has an owner");
+    alignas(ecs::Table) unsigned char storage[sizeof(ecs::Table)];
+    bool retiredDuringComponents = false;
+    auto* table = new (storage) ecs::Table();
+    first = table->lifetime();
+    copy = first;
+    require(first.isAlive() && first.sameOwner(copy), "live owner identity was lost");
+    {
+        ecs::Table other;
+        require(!first.sameOwner(other.lifetime()), "distinct worlds share identity");
+        auto* actor = Root::create(*table);
+        ecs::ComponentRef<TeardownWitness>(actor).emplace(first, &retiredDuringComponents);
+    }
+    table->~Table();
+    require(retiredDuringComponents, "world remained live during component teardown");
+    require(!first.isAlive() && first.sameOwner(copy), "expired identity was lost");
+    table = new (storage) ecs::Table();
+    auto replacement = table->lifetime();
+    require(replacement.isAlive() && !replacement.sameOwner(first), "address reuse revived old identity");
+    table->~Table();
+    require(!replacement.isAlive(), "witness retained its world");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         const std::string selected = argc > 1 ? argv[1] : "all";
+        if (selected == "table_lifetime" || selected == "all") tableLifetime();
         if (selected == "scope" || selected == "all") scope();
         if (selected == "alignment" || selected == "all") alignment();
         if (selected == "reuse" || selected == "all") reuse();
-        require(selected == "scope" || selected == "alignment" || selected == "reuse" || selected == "all",
+        if (selected == "creation_failure" || selected == "all") creationFailure();
+        if (selected == "component_teardown" || selected == "all") componentTeardown();
+        require(selected == "table_lifetime" || selected == "scope" || selected == "alignment" || selected == "reuse" || selected == "creation_failure" || selected == "component_teardown" || selected == "all",
                 "unknown regression case");
         std::cout << selected << ": passed\n";
         return 0;
