@@ -1,25 +1,6 @@
 # Testing Guide
 
-The suite builds a single binary `ecs_test` (CMake target) using [zeroerr](test/zeroerr.hpp) macros (`TEST_CASE`, `REQUIRE`, …).
-
-## Running
-
-```bash
-# Prefer Clang — zeroerr TEST_CASE macros disagree with GCC _Pragma placement.
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++
-cmake --build build -j
-./build/ecs_test
-# or: ctest --test-dir build --output-on-failure
-```
-
-MSVC:
-
-```powershell
-cmake -S . -B build
-cmake --build build --config Debug
-.\build\Debug\ecs_test.exe
-# or: ctest --test-dir build -C Debug --output-on-failure
-```
+CTest runs the [zeroerr](../test/zeroerr.hpp) suite, three query/lifetime cases and the shared-library current-table regression. See the [README](../Readme.md#build--test) for build and test commands.
 
 ## Continuous Integration
 
@@ -33,7 +14,7 @@ Workflow: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 | macOS AppleClang | `macos-latest` | AppleClang | Debug |
 
 Triggers: pushes to `main` / `cursor/**`, and pull requests targeting `main`.  
-Each job configures with CMake, builds `ecs_test`, then runs `ctest --output-on-failure`.
+Each job configures with CMake, builds all test targets, then runs `ctest --output-on-failure`.
 
 ## Layout
 
@@ -47,9 +28,11 @@ Each job configures with CMake, builds `ecs_test`, then runs `ctest --output-on-
 | `test/visualize.cpp` | DOT dump helpers used by `main.cpp` (`dump`) |
 | `test/memory_safety.cpp` | Characterization + target contracts (not linked by default; see below) |
 | `test/debug_defer.cpp` | Standalone debug harness (not part of `ecs_test`) |
+| `test/query_lifetime.cpp` | Standalone scope, alignment and reuse cases |
+| `test/shared_current_*.cpp` | Current table across shared libraries and threads |
 | `test/dsv.hpp` | Graphviz-oriented data-structure viz support |
 
-`CMakeLists.txt` lists the linked sources explicitly. Add new `.cpp` files there when introducing suites.
+`test/CMakeLists.txt` lists the linked sources explicitly. Add new `.cpp` files there when introducing suites.
 
 ## Conventions
 
@@ -100,8 +83,8 @@ Each job configures with CMake, builds `ecs_test`, then runs `ctest --output-on-
 
 1. Create `test/my_suite.cpp` with `#include "zeroerr.hpp"` and `#include "ECS.hpp"`.
 2. Put entity types in an anonymous or unique namespace.
-3. Append the path to `TEST_SOURCES` in `CMakeLists.txt`.
-4. Build and run `ecs_test`; fix failures before committing.
+3. Add the source to `add_executable(ecs_test ...)` in `test/CMakeLists.txt`.
+4. Build and run CTest; fix failures before committing.
 
 Do **not** define `ZEROERR_IMPLEMENTATION` outside `main.cpp`.
 
@@ -112,10 +95,10 @@ This file documents current vs desired memory-safety contracts:
 - `[char]` cases characterize today's behavior (should pass).
 - `[target]` cases encode the safe end-state and may fail until fixes land.
 
-It is **not** listed in `TEST_SOURCES` so the default suite stays green. To experiment:
+It is **not** linked into `ecs_test` so the default suite stays green. To experiment:
 
 ```cmake
-list(APPEND TEST_SOURCES ${CMAKE_SOURCE_DIR}/test/memory_safety.cpp)
+target_sources(ecs_test PRIVATE memory_safety.cpp)  # in test/CMakeLists.txt
 ```
 
 Treat failing `[target]` cases as a backlog for hardening work, not as regressions of the deferred-create / table features.

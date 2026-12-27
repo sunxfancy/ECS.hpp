@@ -24,42 +24,38 @@ Entities are ordinary C++ classes. Components are plain structs accessed through
 - CMake ≥ 3.20 (for the test suite)
 - No external runtime dependencies
 
-## Build & Test
+## CMake integration
 
-```bash
-# Prefer Clang or MSVC for the test suite (zeroerr + GCC has pragma issues).
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++
-cmake --build build -j
-./build/ecs_test
-# or: ctest --test-dir build --output-on-failure
+With ECS.hpp checked out at `external/ECS.hpp`, link the header-only target to your application:
+
+```cmake
+add_subdirectory(external/ECS.hpp)
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE ecs::ecs)
 ```
 
-On Windows (MSVC):
+The target supplies the include directory and C++17 requirement. Use `#include "ECS.hpp"` as in the example below.
+
+## Build & Test
+
+`ECS_BUILD_TESTS` defaults to ON for standalone builds and OFF when included as a subdirectory.
+Use Clang or MSVC for the complete suite because the bundled zeroerr macros have a GCC compatibility issue.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+On Windows with Visual Studio:
 
 ```powershell
 cmake -S . -B build
 cmake --build build --config Debug
-.\build\Debug\ecs_test.exe
-# or: ctest --test-dir build -C Debug --output-on-failure
+ctest --test-dir build -C Debug --output-on-failure
 ```
 
-### Continuous Integration
-
-GitHub Actions runs the suite on every push/PR (`.github/workflows/ci.yml`):
-
-- Ubuntu + Clang (Debug & Release)
-- Windows + MSVC (Debug)
-- macOS + AppleClang (Debug)
-
-The test binary links several translation units under `test/`:
-
-| File | Coverage |
-| --- | --- |
-| `main.cpp` | Smoke / regression for Node–Sprite hierarchy |
-| `table_world.cpp` | Multi-table isolation and current context |
-| `defer_commit.cpp` | Defer, staging, destroy, nested Views |
-| `handles.cpp` | `EntityHandle`, freelist, visibility helpers |
-| `view_systems.cpp` | Multi-component Views, deep inheritance, systems |
+See the [testing guide](docs/testing.md) for suite coverage and CI configurations.
 
 ## Quick Start
 
@@ -169,7 +165,7 @@ Also available: `begin_defer` / `end_defer` / `commit`, each with current-table 
 
 ### Handles & lifetime
 
-Raw pointers into staging become invalid after commit. Prefer handles across defer boundaries:
+A deferred create reserves its slot in main storage. Commit publishes a surviving entity in place, so its raw entity pointer remains valid across that commit. If the entity may be destroyed or its slot reused, keep an `EntityHandle` and resolve it with `try_get` while its table is alive.
 
 ```cpp
 auto h = ecs::handle_of(entity);
@@ -212,4 +208,4 @@ CMakeLists.txt              # builds ecs_test
 
 ## License
 
-MIT License (c) 2024, sunxfancy
+[MIT License](LICENSE) (c) 2024, sunxfancy
