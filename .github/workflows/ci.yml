@@ -72,3 +72,10 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure --verbose
+
+      - name: Test downstream add_subdirectory integration
+        if: runner.os == 'Linux' && matrix.build_type == 'Debug'
+        run: |
+          cmake -S test/consumer -B build-consumer -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++
+          cmake --build build-consumer --parallel
+          ctest --test-dir build-consumer --output-on-failure --no-tests=error
